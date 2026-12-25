@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import time as _time
 
 os.environ.update(
     GITHUB_APP_ID="1",
@@ -96,3 +97,93 @@ def test_issue_opened_dispatches_triage(monkeypatch):
     r = post(json.dumps(ISSUE).encode())
     assert r.json() == {"status": "accepted", "event": "issues"}
     assert len(calls) == 1
+
+
+# ---- _request 的小退避重试 ----
+
+import pytest  # noqa: E402
+import httpx  # noqa: E402
+
+import bot.github_api as ga  # noqa: E402
+
+
+class _Resp:
+    def __init__(self, status, headers=None):
+        self.status_code = status
+        self.headers = headers or {}
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            req = httpx.Request("GET", "https://api.github.com/x")
+            raise httpx.HTTPStatusError(
+                f"{self.status_code} error",
+                request=req,
+                response=httpx.Response(self.status_code, request=req),
+            )
+
+    def json(self):
+        return []
+
+
+def _gh():
+    gh = ga.GitHub(type("Cfg", (), {})())
+    gh._token = "t"  # 绕开换 token 的网络往返，直接给个没过期的
+    gh._expires_at = _time.time() + 3600
+    return gh
+
+
+def test_5xx_retried_then_ok(monkeypatch):
+    """偶发 503 该退避重试一次，而不是直接把分诊挂掉。"""
+    calls, slept = [], []
+    responses = [_Resp(503), _Resp(200)]
+    monkeypatch.setattr(
+        ga.httpx, "request", lambda m, u, **k: (calls.append(u), responses.pop(0))[1]
+    )
+    monkeypatch.setattr(ga.time, "sleep", slept.append)
+
+    r = _gh()._request("GET", "/repos/x/y")
+    assert r.status_code == 200
+    assert len(calls) == 2 and slept
+
+
+def test_403_without_ratelimit_is_not_retried(monkeypatch):
+    """403 且 x-ratelimit-remaining 不为 0，说明是真没权限，重试没有意义。"""
+    calls, slept = [], []
+    responses = [_Resp(403, {"x-ratelimit-remaining": "4990"})]
+    monkeypatch.setattr(
+        ga.httpx, "request", lambda m, u, **k: (calls.append(u), responses.pop(0))[1]
+    )
+    monkeypatch.setattr(ga.time, "sleep", slept.append)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        _gh()._request("GET", "/repos/x/y")
+    assert len(calls) == 1 and not slept
+
+
+def test_secondary_rate_limit_403_with_retry_after(monkeypatch):
+    """次级限流也会返 403，靠 retry-after 识别，别当成没权限。"""
+    calls, slept = [], []
+    responses = [_Resp(403, {"retry-after": "3"}), _Resp(200)]
+    monkeypatch.setattr(
+        ga.httpx, "request", lambda m, u, **k: (calls.append(u), responses.pop(0))[1]
+    )
+    monkeypatch.setattr(ga.time, "sleep", slept.append)
+
+    assert _gh()._request("GET", "/repos/x/y").status_code == 200
+    assert len(calls) == 2 and slept == [3.0]
+
+
+def test_primary_rate_limit_far_reset_gives_up(monkeypatch):
+    """主限流要等整点（远超 cap），直接放弃而不是反复撞墙。"""
+    calls, slept = [], []
+    responses = [
+        _Resp(429, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(_time.time() + 3600)})
+    ]
+    monkeypatch.setattr(
+        ga.httpx, "request", lambda m, u, **k: (calls.append(u), responses.pop(0))[1]
+    )
+    monkeypatch.setattr(ga.time, "sleep", slept.append)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        _gh()._request("GET", "/repos/x/y")
+    assert len(calls) == 1 and not slept

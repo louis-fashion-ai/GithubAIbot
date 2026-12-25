@@ -50,14 +50,59 @@ class GitHub:
         )
         return self._token
 
+    @staticmethod
+    def _retry_wait(r: httpx.Response, attempt: int) -> float | None:
+        """返回该等几秒；None 表示不该重试。官方限流文档：
+        主限流 403/429 且 x-ratelimit-remaining=0，要等 x-ratelimit-reset；
+        次级限流会给 retry-after；其余 403 是真没权限，重试也没用。"""
+        if r.status_code not in (429, 500, 502, 503, 504) and not (
+            r.status_code == 403
+            and (r.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in r.headers)
+        ):
+            return None
+
+        h = r.headers
+        delay = 2 ** attempt
+        if h.get("retry-after"):
+            try:
+                delay = float(h["retry-after"])
+            except ValueError:
+                pass  # HTTP-date 之类不认识的格式，退回指数退避
+        if h.get("x-ratelimit-remaining") == "0" and h.get("x-ratelimit-reset"):
+            try:
+                delay = max(delay, float(h["x-ratelimit-reset"]) - time.time())
+            except ValueError:
+                pass
+            if delay > 15:
+                return None  # 主限流要等整点，别反复撞墙
+        return min(max(delay, 0), 15)
+
+    def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
+        headers = {
+            **HEADERS,
+            **kwargs.pop("headers", {}),
+            "Authorization": f"Bearer {self.token()}",
+        }
+        for attempt in range(3):
+            try:
+                r = httpx.request(
+                    method, f"{API}{path}", headers=headers, timeout=30, **kwargs
+                )
+            except httpx.TransportError:
+                # 连接被掐断这类网络抖动，退避一下再试
+                if attempt == 2:
+                    raise
+                time.sleep(2 ** attempt)
+                continue
+            wait = self._retry_wait(r, attempt) if attempt < 2 else None
+            if wait is not None:
+                time.sleep(wait)
+                continue
+            r.raise_for_status()
+            return r
+
     def _post(self, path: str, payload: dict) -> None:
-        r = httpx.post(
-            f"{API}{path}",
-            headers={**HEADERS, "Authorization": f"Bearer {self.token()}"},
-            json=payload,
-            timeout=30,
-        )
-        r.raise_for_status()
+        self._request("POST", path, json=payload)
 
     def comment(self, repo: str, number: int, body: str) -> None:
         if self.cfg.dry_run:
@@ -77,24 +122,15 @@ class GitHub:
         """重投（或对同一 issue 的重复触发）不该刷出第二条评论。查一次比事后删容易。"""
         if self.cfg.dry_run:
             return False
-        r = httpx.get(
-            f"{API}/repos/{repo}/issues/{number}/comments",
-            headers={**HEADERS, "Authorization": f"Bearer {self.token()}"},
-            params={"per_page": 100},
-            timeout=30,
+        r = self._request(
+            "GET", f"/repos/{repo}/issues/{number}/comments", params={"per_page": 100}
         )
-        r.raise_for_status()
         return any(marker in c.get("body", "") for c in r.json())
 
     def pr_diff(self, repo: str, number: int) -> str:
-        r = httpx.get(
-            f"{API}/repos/{repo}/pulls/{number}",
-            headers={
-                **HEADERS,
-                "Authorization": f"Bearer {self.token()}",
-                "Accept": "application/vnd.github.v3.diff",
-            },
-            timeout=30,
+        r = self._request(
+            "GET",
+            f"/repos/{repo}/pulls/{number}",
+            headers={"Accept": "application/vnd.github.v3.diff"},
         )
-        r.raise_for_status()
         return r.text[:20000]
