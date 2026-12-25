@@ -32,18 +32,16 @@ ISSUE = {
 }
 
 
-def post(raw: bytes, delivery: str = "d1", event: str = "issues", secret: str = SECRET):
+def post(raw: bytes, delivery: str | None = "d1", event: str = "issues", secret: str = SECRET):
     sig = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
-    return TestClient(app).post(
-        "/webhook",
-        content=raw,
-        headers={
-            "Content-Type": "application/json",
-            "X-GitHub-Event": event,
-            "X-GitHub-Delivery": delivery,
-            "X-Hub-Signature-256": sig,
-        },
-    )
+    headers = {
+        "Content-Type": "application/json",
+        "X-GitHub-Event": event,
+        "X-Hub-Signature-256": sig,
+    }
+    if delivery is not None:
+        headers["X-GitHub-Delivery"] = delivery
+    return TestClient(app).post("/webhook", content=raw, headers=headers)
 
 
 def setup_function():
@@ -59,6 +57,13 @@ def test_duplicate_delivery_is_skipped():
     raw = json.dumps(ISSUE).encode()
     assert post(raw).status_code == 202
     assert post(raw).json() == {"skipped": "duplicate delivery"}
+
+
+def test_missing_delivery_id_does_not_poison_dedupe():
+    """没有 delivery 头时别把空串记进去重表，否则后续正常请求全被静默跳过。"""
+    raw = json.dumps(ISSUE).encode()
+    assert post(raw, delivery=None).json() == {"skipped": "no delivery id"}
+    assert post(raw, delivery="d-real").status_code == 202
 
 
 def test_ping_does_not_500():
@@ -187,3 +192,42 @@ def test_primary_rate_limit_far_reset_gives_up(monkeypatch):
     with pytest.raises(httpx.HTTPStatusError):
         _gh()._request("GET", "/repos/x/y")
     assert len(calls) == 1 and not slept
+
+
+def test_redeliver_script_uses_app_jwt(monkeypatch):
+    """失败投递 API 只认 App JWT；默认只看不投，--apply 才 POST /attempts。"""
+    from scripts import redeliver_failed as rf
+
+    monkeypatch.setattr(rf.config, "load", lambda: type("Cfg", (), {})())
+    monkeypatch.setattr(rf.github_api.GitHub, "_app_jwt", lambda self: "app-jwt")
+
+    class _Resp:
+        def __init__(self, status, data):
+            self.status_code = status
+            self._data = data
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._data
+
+    gets, posts = [], []
+    delivery = {"id": 42, "event": "issues", "action": "opened", "status_code": 500, "guid": "g1"}
+    monkeypatch.setattr(
+        rf.httpx, "get",
+        lambda url, **k: (gets.append((url, k)), _Resp(200, [delivery]))[1],
+    )
+    monkeypatch.setattr(
+        rf.httpx, "post",
+        lambda url, **k: (posts.append((url, k)), _Resp(202, {}))[1],
+    )
+
+    rf.main(apply=False)
+    assert gets[0][1]["params"]["status"] == "failure"
+    assert gets[0][1]["headers"]["Authorization"] == "Bearer app-jwt"
+    assert not posts
+
+    rf.main(apply=True)
+    assert posts[0][0].endswith("/app/hook/deliveries/42/attempts")
+    assert posts[0][1]["headers"]["Authorization"] == "Bearer app-jwt"

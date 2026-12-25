@@ -57,6 +57,10 @@ async def webhook(request: Request, bg: BackgroundTasks):
 
     event = request.headers.get("X-GitHub-Event", "")
     delivery = request.headers.get("X-GitHub-Delivery", "")
+    # 官方要求用 X-GitHub-Delivery 防重放。正常投递一定有；别把空串写进去重表，
+    # 否则万一代理剥掉这个头，第一条之后的所有请求都会被当成重复投递静默丢掉。
+    if not delivery:
+        return {"skipped": "no delivery id"}
     if not first_time(delivery):
         return {"skipped": "duplicate delivery"}
 

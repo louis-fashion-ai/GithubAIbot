@@ -17,10 +17,11 @@ GitHub 事件 → POST /webhook → 验签 → 查 delivery 去重 → 回 202
   `hmac.compare_digest`，防时序侧信道。
 - **10 秒铁律**：GitHub 的 webhook 超时是 10 秒，调模型动辄几十秒。所以入口验签完立刻回
   `202`，真正的活儿丢 `BackgroundTasks`。超时会记成一次失败投递，而 GitHub **不会自动重投**
-  （官方原话：GitHub does not automatically redeliver failed deliveries），这条通知就直接丢了。
+  （官方原话：GitHub does not automatically redeliver failed deliveries），想补回得走页面或
+  App 的失败投递 API（见第 6 节）。
 - **用 delivery id 去重**：按 `X-GitHub-Delivery` 去重，不是按 issue 号——同一 issue 的第二次评论是
-  新事件。重投只能人工点（只保留 3 天的记录），加上本地 smee/ngrok 转发偶尔重发，这层去重省不掉。
-  记录留 14 天，够用。
+  新事件。重投沿用同一个 guid，加上本地 smee/ngrok 转发偶尔重发，这层去重省不掉。
+  记录留 14 天，够用；头缺失时直接跳过，不把空串写进去重表。
 - **GitHub App，不是 PAT**：个人 token 等于那个人本人，泄露就是他名下所有仓库。App 的
   installation token 只有被勾选的权限、只覆盖被安装的仓库，1 小时自动过期。
   认证是两步：私钥签 RS256 JWT（`iat` 往前挪 60 秒容忍时钟漂移，`exp` 最多 10 分钟）
@@ -98,7 +99,20 @@ PR 那条路还要先换 installation token 才能拉 diff，所以私钥得是�
 python -m pytest -q
 ```
 
-不联网、不调模型，只验证验签、按 delivery 去重、以及 issue 事件确实派到了分诊。
+不联网、不调模型，验证验签、按 delivery 去重、限流重试、以及失败投递脚本的调用方式。
+
+### 6. 补回失败投递
+
+服务停机那阵子丢掉的 webhook，GitHub 只保留最近 3 天，可以页面手动重投，也可以批量：
+
+```bash
+python scripts/redeliver_failed.py            # 只列出，不投
+python scripts/redeliver_failed.py --apply    # 真的重投
+```
+
+用的是 GitHub App 的 `GET /app/hook/deliveries?status=failure` 和
+`POST /app/hook/deliveries/{id}/attempts`，这两个端点只认 App JWT（不认 installation token），
+所以脚本直接复用 `bot/github_api.py` 里签 JWT 的逻辑。默认 dry-run，确认无误再加 `--apply`。
 
 ## 代码结构
 
@@ -110,9 +124,10 @@ bot/
   llm.py          OpenAI 兼容接口的一层薄封装
   tasks.py        分诊和评审的 prompt 与流程
 scripts/
-  dev_webhook.py  发一条签名正确的假事件，本地联调用
+  dev_webhook.py      发一条签名正确的假事件，本地联调用
+  redeliver_failed.py 列出/重投最近 3 天的失败投递
 tests/
-  test_smoke.py   九个不过网的用例
+  test_smoke.py       十一个不过网的用例
 ```
 
 四个文件各管一件事，加新事件（比如 `@bot` 提问回复）就在 `tasks.py` 加个函数、
@@ -135,3 +150,6 @@ tests/
 - **2026-12 复查**：REST API 已出日历版本 `2026-03-10`，但 `2022-11-28` 至少支持到
   2028-03-10，这里只用了三个稳定端点，没有升级必要，暂不折腾。webhook 的 10 秒超时、
   仅可重投最近 3 天投递这两条也和官方一致。
+- **2026-12 补充**：Best practices 明确要求用 `X-GitHub-Delivery` 防重放，且重投时 guid 不变；
+  失败投递除了页面手动点，还能用 App JWT 调 `/app/hook/deliveries` 批量补投（第 6 节）。
+  另外官方的 30 秒超时是 Enterprise Server 的数，github.com 上仍是 10 秒。
