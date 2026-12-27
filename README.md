@@ -1,7 +1,7 @@
 # GithubAIbot
 
 一个跑在 GitHub App 上的小机器人：新 issue 开出来自动分诊（打标签 + 回一条中文确认），
-新 PR 开出来自动贴一段评审摘要。除此之外什么都不做。
+新 PR 开出来自动贴一段评审摘要，评论里 `@` 到它时回一段简短答复。除此之外什么都不做。
 
 ## 它长什么样
 
@@ -43,6 +43,10 @@ GitHub 事件 → POST /webhook → 验签 → 查 delivery 去重 → 回 202
   403/429 且 `x-ratelimit-remaining=0`，次级限流会给 `retry-after`；其余 403 是真没权限，
   重试没意义。带 `retry-after` 就听 GitHub 的，主限流按 `x-ratelimit-reset` 等；
   要等超过 15 秒就干脆放弃，别反复撞墙（撞主限流还继续请求有被封的风险）。
+- **`@` 提及才回评论**：订阅 `issue_comment` 的 `created`，只处理评论里出现 `BOT_MENTION`
+  的那条（默认 `@githubaibot`）。官方要求订阅这个事件只需 `Issues` 读权限，现有权限就够，
+  不用多要。回复标记带 `comment.id`，重投不重复答、新的 `@` 仍能答；查标记在调模型之前，
+  省掉白跑的 token。
 
 ## 跑起来
 
@@ -53,7 +57,7 @@ Settings → Developer settings → GitHub Apps → New GitHub App
 - Webhook URL：`https://你的域名/webhook`
 - Webhook secret：随便生成一串，填进 `.env`
 - Permissions：**Issues** 读写、**Pull requests** 读写、**Metadata** 只读
-- Subscribe to events：`Issues`、`Pull requests`
+- Subscribe to events：`Issues`、`Pull requests`、`Issue comment`
 - 生成私钥下载 `.pem`（`.gitignore` 已排除，别提交）
 - 装到目标仓库后，从 URL `.../settings/installations/<数字>` 里拿到 installation id
 
@@ -84,8 +88,9 @@ npx smee-client --url https://smee.io/你的频道 --target http://127.0.0.1:800
 `.env` 里设 `DRY_RUN=1`，然后发一条签名正确的假事件：
 
 ```bash
-GITHUB_WEBHOOK_SECRET=你配的secret python scripts/dev_webhook.py      # issue
-GITHUB_WEBHOOK_SECRET=你配的secret python scripts/dev_webhook.py pr   # PR
+GITHUB_WEBHOOK_SECRET=你配的secret python scripts/dev_webhook.py          # issue
+GITHUB_WEBHOOK_SECRET=你配的secret python scripts/dev_webhook.py pr       # PR
+GITHUB_WEBHOOK_SECRET=你配的secret python scripts/dev_webhook.py mention  # 评论 @ 机器人
 ```
 
 返回 `{"status":"accepted",...}`，终端里能看到 dry-run 打算发的评论和标签。
@@ -128,10 +133,10 @@ scripts/
   dev_webhook.py      发一条签名正确的假事件，本地联调用
   redeliver_failed.py 列出/重投最近 3 天的失败投递
 tests/
-  test_smoke.py       十三个不过网的用例
+  test_smoke.py       十六个不过网的用例
 ```
 
-四个文件各管一件事，加新事件（比如 `@bot` 提问回复）就在 `tasks.py` 加个函数、
+四个文件各管一件事，加新事件（比如 PR review 评论）就在 `tasks.py` 加个函数、
 在 `server.py` 多一个分支。
 
 ## 已经核对过的几点（2026-11 复查）

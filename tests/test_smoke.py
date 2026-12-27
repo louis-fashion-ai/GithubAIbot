@@ -127,6 +127,57 @@ def test_issue_opened_dispatches_triage(monkeypatch):
     assert len(calls) == 1
 
 
+def _mention_payload(body="收到了吗 @GitHubAIBot？", action="created"):
+    return {
+        "action": action,
+        "repository": {"full_name": "you/repo"},
+        "issue": {"number": 3, "title": "t", "body": "b"},
+        "comment": {"id": 77, "body": body},
+        "sender": {"type": "User"},
+    }
+
+
+def test_mention_dispatches_reply(monkeypatch):
+    calls = []
+    monkeypatch.setattr(tasks, "reply_mention", lambda *a: calls.append(a))
+    r = post(json.dumps(_mention_payload()).encode(), delivery="m1", event="issue_comment")
+    assert r.status_code == 202
+    assert len(calls) == 1 and calls[0][-1]["id"] == 77
+
+
+def test_comment_without_mention_is_skipped(monkeypatch):
+    calls = []
+    monkeypatch.setattr(tasks, "reply_mention", lambda *a: calls.append(a))
+    r = post(
+        json.dumps(_mention_payload(body="普通评论", action="edited")).encode(),
+        delivery="m2",
+        event="issue_comment",
+    )
+    assert r.json() == {"skipped": "issue_comment/edited"}
+    assert not calls
+
+
+def test_reply_mention_dedupes_per_comment_before_llm(monkeypatch):
+    """查过标记的评论不再调模型；标记带 comment id，不撞分诊的 MARKER。"""
+    called = []
+    monkeypatch.setattr(tasks.llm, "chat", lambda *a: (called.append(a), "回答")[1])
+    posted = []
+
+    class FakeGH:
+        def already_commented(self, repo, number, marker):
+            return marker == "<!-- githubaibot:reply:77 -->"
+
+        def comment(self, repo, number, body):
+            posted.append(body)
+
+    cfg = type("Cfg", (), {"bot_mention": "@githubaibot"})()
+    tasks.reply_mention(
+        FakeGH(), cfg, "you/repo", {"number": 3, "title": "t"},
+        {"id": 77, "body": "@githubaibot 怎么查？"},
+    )
+    assert not called and not posted
+
+
 # ---- _request 的小退避重试 ----
 
 import pytest  # noqa: E402

@@ -3,6 +3,7 @@
     python scripts/dev_webhook.py          # issue opened
     python scripts/dev_webhook.py pr       # pr opened
     python scripts/dev_webhook.py ping     # 建 webhook 时 GitHub 发的那条探活
+    python scripts/dev_webhook.py mention  # 评论里 @githubaibot
 
 密钥读 GITHUB_WEBHOOK_SECRET（默认 change-me），地址读 WEBHOOK_URL。
 每次跑用的是新的 delivery id，所以连跑两次不会被去重挡掉；
@@ -41,12 +42,21 @@ PR = {
 }
 
 
+MENTION = {
+    "action": "created",
+    "repository": {"full_name": REPO},
+    "issue": {"number": 1, "title": "启动就报 500", "body": "复现命令是 uvicorn bot.server:app。"},
+    "comment": {"id": 9001, "body": "@githubaibot 这个要怎么查？"},
+    "sender": {"type": "User"},
+}
+
 PING = {"zen": "Keep it local.", "hook_id": 7, "hook": {"id": 7}}
 
 EVENTS = {
     "issue": ("issues", ISSUE),
     "pr": ("pull_request", PR),
-    "ping": ("ping", PING),   # 没有 repository，正好验服务不会 500
+    "ping": ("ping", PING),       # 没有 repository，正好验服务不会 500
+    "mention": ("issue_comment", MENTION),
 }
 
 

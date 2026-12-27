@@ -15,6 +15,7 @@ class Config:
     llm_model: str
     labels: tuple            # 分诊时允许打的标签白名单
     dry_run: bool            # True 时只打印不发帖，本地调试用
+    bot_mention: str         # 评论里 @ 到谁才回复，小写
 
 
 def _req(name: str) -> str:
@@ -46,4 +47,8 @@ def load() -> Config:
             if x.strip()
         ),
         dry_run=os.environ.get("DRY_RUN", "").lower() in ("1", "true", "yes"),
+        bot_mention=(
+            os.environ.get("BOT_MENTION", "@githubaibot").strip().lower()
+            or "@githubaibot"
+        ),
     )

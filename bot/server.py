@@ -81,6 +81,14 @@ async def webhook(request: Request, bg: BackgroundTasks):
         bg.add_task(tasks.triage_issue, gh, cfg, repo, payload["issue"])
     elif event == "pull_request" and opened:
         bg.add_task(tasks.review_pr, gh, cfg, repo, payload["pull_request"])
+    elif (
+        event == "issue_comment"
+        and payload.get("action") == "created"
+        and cfg.bot_mention in ((payload.get("comment") or {}).get("body") or "").lower()
+    ):
+        bg.add_task(
+            tasks.reply_mention, gh, cfg, repo, payload["issue"], payload["comment"]
+        )
     else:
         return {"skipped": f"{event}/{payload.get('action')}"}
 
