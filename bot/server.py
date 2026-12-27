@@ -7,8 +7,8 @@ import hashlib
 import hmac
 import json
 import logging
-import time
 
+from cachetools import TTLCache
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
@@ -21,8 +21,8 @@ cfg = config.load()
 gh = github_api.GitHub(cfg)
 app = FastAPI(title="GithubAIbot")
 
-_seen: dict = {}             # delivery id -> 时间戳，防重复投递
-_TTL = 14 * 24 * 3600       # 重投窗口只有 3 天，多留点余量够用了
+# 重投窗口只有 3 天，留 14 天余量；容量上限防止长期运行时内存无限增长。
+_seen = TTLCache(maxsize=10_000, ttl=14 * 24 * 3600)
 
 
 def verify(body: bytes, sig: str, secret: str) -> None:
@@ -35,13 +35,9 @@ def verify(body: bytes, sig: str, secret: str) -> None:
 
 
 def first_time(delivery_id: str) -> bool:
-    now = time.time()
-    for k, t in list(_seen.items()):
-        if now - t > _TTL:
-            _seen.pop(k, None)
     if delivery_id in _seen:
         return False
-    _seen[delivery_id] = now
+    _seen[delivery_id] = True
     return True
 
 

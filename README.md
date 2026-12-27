@@ -21,7 +21,8 @@ GitHub 事件 → POST /webhook → 验签 → 查 delivery 去重 → 回 202
   App 的失败投递 API（见第 6 节）。
 - **用 delivery id 去重**：按 `X-GitHub-Delivery` 去重，不是按 issue 号——同一 issue 的第二次评论是
   新事件。重投沿用同一个 guid，加上本地 smee/ngrok 转发偶尔重发，这层去重省不掉。
-  记录留 14 天，够用；头缺失时直接跳过，不把空串写进去重表。
+  记录留 14 天，够用；用有容量上限的 TTL 缓存，避免长期运行时去重表无限长大。
+  头缺失时直接跳过，不把空串写进去重表。
 - **GitHub App，不是 PAT**：个人 token 等于那个人本人，泄露就是他名下所有仓库。App 的
   installation token 只有被勾选的权限、只覆盖被安装的仓库，1 小时自动过期。
   认证是两步：私钥签 RS256 JWT（`iat` 往前挪 60 秒容忍时钟漂移，`exp` 最多 10 分钟）
@@ -127,7 +128,7 @@ scripts/
   dev_webhook.py      发一条签名正确的假事件，本地联调用
   redeliver_failed.py 列出/重投最近 3 天的失败投递
 tests/
-  test_smoke.py       十一个不过网的用例
+  test_smoke.py       十三个不过网的用例
 ```
 
 四个文件各管一件事，加新事件（比如 `@bot` 提问回复）就在 `tasks.py` 加个函数、

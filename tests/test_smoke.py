@@ -19,9 +19,10 @@ os.environ.update(
 )
 
 from fastapi.testclient import TestClient  # noqa: E402
+from cachetools import TTLCache  # noqa: E402
 
-from bot import tasks  # noqa: E402
-from bot.server import _seen, app  # noqa: E402
+from bot import server, tasks  # noqa: E402
+from bot.server import app  # noqa: E402
 
 SECRET = "secret"
 ISSUE = {
@@ -45,7 +46,7 @@ def post(raw: bytes, delivery: str | None = "d1", event: str = "issues", secret:
 
 
 def setup_function():
-    _seen.clear()
+    server._seen.clear()
 
 
 def test_bad_signature_is_401():
@@ -57,6 +58,28 @@ def test_duplicate_delivery_is_skipped():
     raw = json.dumps(ISSUE).encode()
     assert post(raw).status_code == 202
     assert post(raw).json() == {"skipped": "duplicate delivery"}
+
+
+def test_delivery_cache_expires(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(
+        server, "_seen", TTLCache(maxsize=10, ttl=3, timer=lambda: clock[0])
+    )
+    assert server.first_time("old")
+    clock[0] = 4
+    assert server.first_time("old")
+    assert not server.first_time("old")
+
+
+def test_delivery_cache_is_bounded(monkeypatch):
+    monkeypatch.setattr(
+        server, "_seen", TTLCache(maxsize=2, ttl=60, timer=lambda: 0.0)
+    )
+    assert server.first_time("a")
+    assert server.first_time("b")
+    assert server.first_time("c")
+    assert len(server._seen) == 2
+    assert server.first_time("a")
 
 
 def test_missing_delivery_id_does_not_poison_dedupe():
