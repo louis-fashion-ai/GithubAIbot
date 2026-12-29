@@ -336,3 +336,41 @@ def test_consecutive_posts_are_paced(monkeypatch):
     gh._last_post = ga.time.monotonic()
     gh._post("/repos/x/y/issues/1/comments", {"body": "hi"})
     assert len(calls) == 1 and slept and slept[0] > 0.9
+
+
+# ---- llm.chat 对 content=null 的兜底 ----
+
+from bot import llm  # noqa: E402
+
+
+def _fake_llm_response(monkeypatch, data):
+    class _Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return data
+
+    monkeypatch.setattr(llm.httpx, "post", lambda *a, **k: _Resp())
+
+
+def test_chat_null_content_reports_reason(monkeypatch):
+    """content_filter 会让 message.content 为 null，报错要说清原因而不是 AttributeError。"""
+    _fake_llm_response(
+        monkeypatch,
+        {"choices": [{"finish_reason": "content_filter", "message": {"content": None}}]},
+    )
+    cfg = type("Cfg", (), {"llm_base_url": "http://x", "llm_api_key": "k", "llm_model": "m"})()
+    with pytest.raises(ValueError, match="content_filter"):
+        llm.chat(cfg, "sys", "user")
+
+
+def test_chat_refusal_is_not_silently_treated_as_empty(monkeypatch):
+    """拒答时 content 可能为空、refusal 有内容，日志里应能看见 refusal。"""
+    _fake_llm_response(
+        monkeypatch,
+        {"choices": [{"finish_reason": "stop", "message": {"content": None, "refusal": "抱歉"}}]},
+    )
+    cfg = type("Cfg", (), {"llm_base_url": "http://x", "llm_api_key": "k", "llm_model": "m"})()
+    with pytest.raises(ValueError, match="抱歉"):
+        llm.chat(cfg, "sys", "user")

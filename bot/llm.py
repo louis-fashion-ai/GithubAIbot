@@ -19,4 +19,14 @@ def chat(cfg, system: str, user: str, max_tokens: int = 600) -> str:
         timeout=60,
     )
     r.raise_for_status()
-    return r.json()["choices"][0]["message"]["content"].strip()
+    choice = r.json()["choices"][0]
+    msg = choice["message"]
+    content = msg.get("content")
+    if isinstance(content, str):
+        return content.strip()
+    # 官方 schema 里 content 允许为 null（拒答、content_filter、只出 tool_calls 等）。
+    # 别让 None.strip() 抛个莫名的 AttributeError，把原因写清楚给日志看。
+    detail = f"finish_reason={choice.get('finish_reason') or 'unknown'}"
+    if msg.get("refusal"):
+        detail += f", refusal={msg['refusal']}"
+    raise ValueError(f"模型没有返回文本（{detail}）")
