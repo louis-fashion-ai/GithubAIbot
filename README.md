@@ -47,6 +47,9 @@ GitHub 事件 → POST /webhook → 验签 → 查 delivery 去重 → 回 202
   的那条（默认 `@githubaibot`）。官方要求订阅这个事件只需 `Issues` 读权限，现有权限就够，
   不用多要。回复标记带 `comment.id`，重投不重复答、新的 `@` 仍能答；查标记在调模型之前，
   省掉白跑的 token。
+- **写请求之间留 1 秒、查重只看最近一天**：官方 Best practices 要求连续 `POST` 至少隔
+  1 秒以避开次级限流；而单 issue 的评论列表固定按 id 升序、不支持 `sort/direction`，
+  老 issue 评论超过 100 条时只取第一页会漏掉新标记，所以查重加了 `since`（近 24 小时）。
 
 ## 跑起来
 
@@ -133,7 +136,7 @@ scripts/
   dev_webhook.py      发一条签名正确的假事件，本地联调用
   redeliver_failed.py 列出/重投最近 3 天的失败投递
 tests/
-  test_smoke.py       十六个不过网的用例
+  test_smoke.py       十八个不过网的用例
 ```
 
 四个文件各管一件事，加新事件（比如 PR review 评论）就在 `tasks.py` 加个函数、
@@ -159,3 +162,6 @@ tests/
 - **2026-12 补充**：Best practices 明确要求用 `X-GitHub-Delivery` 防重放，且重投时 guid 不变；
   失败投递除了页面手动点，还能用 App JWT 调 `/app/hook/deliveries` 批量补投（第 6 节）。
   另外官方的 30 秒超时是 Enterprise Server 的数，github.com 上仍是 10 秒。
+- **2026-12 再补**：核对了 REST issues comments 端点的参数——`List issue comments`
+  只支持 `since/per_page/page`，结果按 id 升序，没有 `sort/direction`；`Create an issue comment`
+  明确写着发太快会触发次级限流。据此给查重加了 24 小时 `since` 窗口，给连续 `POST` 加了 1 秒间隔。

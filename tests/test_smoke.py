@@ -305,3 +305,34 @@ def test_redeliver_script_uses_app_jwt(monkeypatch):
     rf.main(apply=True)
     assert posts[0][0].endswith("/app/hook/deliveries/42/attempts")
     assert posts[0][1]["headers"]["Authorization"] == "Bearer app-jwt"
+
+
+def test_already_commented_narrows_to_recent_comments(monkeypatch):
+    """评论按 id 升序且没有 desc，得靠 since 避开老 issue 第一页看不到新标记的问题。"""
+    calls = []
+    marker = "<!-- githubaibot:v1 -->"
+
+    class _Comments:
+        def json(self):
+            return [{"body": f"收到\n\n{marker}"}]
+
+    monkeypatch.setattr(
+        ga.GitHub, "_request",
+        lambda self, method, path, **kw: (calls.append(kw), _Comments())[1],
+    )
+    gh = _gh()
+    gh.cfg.dry_run = False
+    assert gh.already_commented("you/repo", 1, marker)
+    assert calls[0]["params"]["per_page"] == 100
+    assert "T" in calls[0]["params"]["since"] and calls[0]["params"]["since"].endswith("Z")
+
+
+def test_consecutive_posts_are_paced(monkeypatch):
+    """官方建议连续写请求至少隔 1 秒，避免次级限流。"""
+    calls, slept = [], []
+    monkeypatch.setattr(ga.GitHub, "_request", lambda self, *a, **k: calls.append(a))
+    monkeypatch.setattr(ga.time, "sleep", slept.append)
+    gh = _gh()
+    gh._last_post = ga.time.monotonic()
+    gh._post("/repos/x/y/issues/1/comments", {"body": "hi"})
+    assert len(calls) == 1 and slept and slept[0] > 0.9

@@ -4,8 +4,9 @@
 -> 拿这个 token 去调资源 API。token 在过期前 5 分钟重新换，别永久缓存。
 """
 
+import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import jwt
@@ -22,6 +23,8 @@ class GitHub:
         self.cfg = cfg
         self._token = ""
         self._expires_at = 0.0
+        self._last_post = 0.0
+        self._post_lock = threading.Lock()
 
     def _app_jwt(self) -> str:
         now = int(time.time())
@@ -102,6 +105,12 @@ class GitHub:
             return r
 
     def _post(self, path: str, payload: dict) -> None:
+        # 官方 Best practices：连续的写请求至少隔 1 秒，免得撞上次级限流。
+        with self._post_lock:
+            gap = time.monotonic() - self._last_post
+            if gap < 1:
+                time.sleep(1 - gap)
+            self._last_post = time.monotonic()
         self._request("POST", path, json=payload)
 
     def comment(self, repo: str, number: int, body: str) -> None:
@@ -122,8 +131,15 @@ class GitHub:
         """重投（或对同一 issue 的重复触发）不该刷出第二条评论。查一次比事后删容易。"""
         if self.cfg.dry_run:
             return False
+        # 这个端点按 id 升序返回，且没有 sort/direction。老 issue 评论超过 100 条时，
+        # 只取第一页会漏掉刚发出的标记；加 since 把范围收在最近一天的新评论里。
+        since = (datetime.now(timezone.utc) - timedelta(days=1)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
         r = self._request(
-            "GET", f"/repos/{repo}/issues/{number}/comments", params={"per_page": 100}
+            "GET",
+            f"/repos/{repo}/issues/{number}/comments",
+            params={"per_page": 100, "since": since},
         )
         return any(marker in c.get("body", "") for c in r.json())
 
