@@ -338,6 +338,39 @@ def test_consecutive_posts_are_paced(monkeypatch):
     assert len(calls) == 1 and slept and slept[0] > 0.9
 
 
+def test_concurrent_token_refresh_only_mints_once(monkeypatch):
+    """官方建议缓存 installation token；多个后台任务同时过期也只该换一次。"""
+    import threading
+    from datetime import datetime, timedelta, timezone
+
+    calls = []
+
+    class _TokenResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            exp = datetime.now(timezone.utc) + timedelta(hours=1)
+            return {"token": "t-new", "expires_at": exp.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+    def fake_post(*a, **k):
+        calls.append(1)
+        _time.sleep(0.05)  # 让其他线程有机会同时进到 token()
+        return _TokenResp()
+
+    monkeypatch.setattr(ga.httpx, "post", fake_post)
+    monkeypatch.setattr(ga.GitHub, "_app_jwt", lambda self: "jwt")
+    gh = _gh()
+    gh.cfg.installation_id = "1"
+    gh._token = ""
+    threads = [threading.Thread(target=gh.token) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(calls) == 1
+
+
 # ---- llm.chat 对 content=null 的兜底 ----
 
 from bot import llm  # noqa: E402

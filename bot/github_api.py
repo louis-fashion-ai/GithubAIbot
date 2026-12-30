@@ -25,6 +25,7 @@ class GitHub:
         self._expires_at = 0.0
         self._last_post = 0.0
         self._post_lock = threading.Lock()
+        self._token_lock = threading.Lock()
 
     def _app_jwt(self) -> str:
         now = int(time.time())
@@ -36,22 +37,25 @@ class GitHub:
         )
 
     def token(self) -> str:
-        if self._token and self._expires_at - time.time() > 300:
+        # 官方建议缓存 installation token 用到过期；多个后台任务同时进来时
+        # 加把锁，别并发刷新把同一个 token 换好几遍。
+        with self._token_lock:
+            if self._token and self._expires_at - time.time() > 300:
+                return self._token
+            r = httpx.post(
+                f"{API}/app/installations/{self.cfg.installation_id}/access_tokens",
+                headers={**HEADERS, "Authorization": f"Bearer {self._app_jwt()}"},
+                timeout=15,
+            )
+            r.raise_for_status()
+            data = r.json()
+            self._token = data["token"]
+            self._expires_at = (
+                datetime.strptime(data["expires_at"], "%Y-%m-%dT%H:%M:%SZ")
+                .replace(tzinfo=timezone.utc)
+                .timestamp()
+            )
             return self._token
-        r = httpx.post(
-            f"{API}/app/installations/{self.cfg.installation_id}/access_tokens",
-            headers={**HEADERS, "Authorization": f"Bearer {self._app_jwt()}"},
-            timeout=15,
-        )
-        r.raise_for_status()
-        data = r.json()
-        self._token = data["token"]
-        self._expires_at = (
-            datetime.strptime(data["expires_at"], "%Y-%m-%dT%H:%M:%SZ")
-            .replace(tzinfo=timezone.utc)
-            .timestamp()
-        )
-        return self._token
 
     @staticmethod
     def _retry_wait(r: httpx.Response, attempt: int) -> float | None:

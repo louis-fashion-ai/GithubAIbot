@@ -27,6 +27,8 @@ GitHub 事件 → POST /webhook → 验签 → 查 delivery 去重 → 回 202
   installation token 只有被勾选的权限、只覆盖被安装的仓库，1 小时自动过期。
   认证是两步：私钥签 RS256 JWT（`iat` 往前挪 60 秒容忍时钟漂移，`exp` 最多 10 分钟）
   → 换 installation token → 用它调资源 API，过期前 5 分钟续。
+  官方 Best practices 要求缓存 installation token 用到过期，缓存刷新加了锁，
+  免得几条 webhook 后台任务同时撞上过期、把同一个 token 反复换好几遍。
 - **权限最小化**：只需要 `Issues: read/write`、`Pull requests: read`、`Metadata: read`。
   对照官方的权限表核对过：三个订阅事件（`issues`、`pull_request`、`issue_comment`）分别只要求
   `Issues: read` 或 `Pull requests: read`；评论（含 PR 上的普通评论）和打标签走 issues 端点，
@@ -140,7 +142,7 @@ scripts/
   dev_webhook.py      发一条签名正确的假事件，本地联调用
   redeliver_failed.py 列出/重投最近 3 天的失败投递
 tests/
-  test_smoke.py       二十个不过网的用例
+  test_smoke.py       二十一个不过网的用例
 ```
 
 四个文件各管一件事，加新事件（比如 PR review 评论）就在 `tasks.py` 加个函数、
@@ -174,3 +176,7 @@ tests/
   另外 OpenAI Chat Completions 的 `message.content` 在拒答、`content_filter`、`tool_calls`
   等情况下允许为 `null`，`llm.chat` 现在会带上 `finish_reason` / `refusal` 报错，
   不再抛难懂的 `AttributeError`。
+- **2026-12-30 复查**：官方 Best practices ("Cache tokens") 明确要求先查缓存、复用
+  installation token 到过期；`POST /app/installations/{id}/access_tokens` 换来的 token
+  1 小时有效，过期后调资源 API 会拿到 401。给 `token()` 刷新加了锁，避免并发后台任务
+  重复换 token。另核实 OIDC 方式才需要 `client_id` 查询参数，这里用私钥签 JWT 不受影响。
