@@ -136,8 +136,10 @@ class GitHub:
         if self.cfg.dry_run:
             return False
         # 这个端点按 id 升序返回，且没有 sort/direction。老 issue 评论超过 100 条时，
-        # 只取第一页会漏掉刚发出的标记；加 since 把范围收在最近一天的新评论里。
-        since = (datetime.now(timezone.utc) - timedelta(days=1)).strftime(
+        # 只取第一页会漏掉刚发出的标记；加 since 把范围收在最近几天的新评论里。
+        # GitHub 只让重投最近 3 天的投递，进程重启后 _seen 会清空，所以查重窗口
+        # 得盖住整个重投窗口（多留 1 天缓冲），否则隔天重投会刷出第二条评论。
+        since = (datetime.now(timezone.utc) - timedelta(days=4)).strftime(
             "%Y-%m-%dT%H:%M:%SZ"
         )
         r = self._request(

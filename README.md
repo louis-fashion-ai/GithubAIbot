@@ -53,9 +53,11 @@ GitHub 事件 → POST /webhook → 验签 → 查 delivery 去重 → 回 202
   的那条（默认 `@githubaibot`）。官方要求订阅这个事件只需 `Issues` 读权限，现有权限就够，
   不用多要。回复标记带 `comment.id`，重投不重复答、新的 `@` 仍能答；查标记在调模型之前，
   省掉白跑的 token。
-- **写请求之间留 1 秒、查重只看最近一天**：官方 Best practices 要求连续 `POST` 至少隔
+- **写请求之间留 1 秒、查重看最近 4 天**：官方 Best practices 要求连续 `POST` 至少隔
   1 秒以避开次级限流；而单 issue 的评论列表固定按 id 升序、不支持 `sort/direction`，
-  老 issue 评论超过 100 条时只取第一页会漏掉新标记，所以查重加了 `since`（近 24 小时）。
+  老 issue 评论超过 100 条时只取第一页会漏掉新标记，所以查重加了 `since`。
+  窗口取 4 天是为了盖住 GitHub 的 3 天重投窗口：进程重启后内存里的 delivery 去重表清空，
+  隔天重投旧事件时仍得能查到先前发出的标记，免得刷出第二条评论。
 
 ## 跑起来
 
@@ -180,3 +182,7 @@ tests/
   installation token 到过期；`POST /app/installations/{id}/access_tokens` 换来的 token
   1 小时有效，过期后调资源 API 会拿到 401。给 `token()` 刷新加了锁，避免并发后台任务
   重复换 token。另核实 OIDC 方式才需要 `client_id` 查询参数，这里用私钥签 JWT 不受影响。
+- **2026-12-31 复查**：核对 `List issue comments` 文档，`since` 是"最后更新在此时间之后"
+  且结果按 id 升序、`per_page` 最大 100；对照 `Redelivering webhooks` 的 3 天重投窗口，
+  把查重 `since` 从 24 小时放宽到 4 天（3 天窗口 + 1 天缓冲），避免重启后重投隔天事件
+  产生重复回帖。另记一条：GitHub webhook payload 上限 25 MB，超限的事件根本不会投递。

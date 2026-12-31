@@ -308,7 +308,7 @@ def test_redeliver_script_uses_app_jwt(monkeypatch):
 
 
 def test_already_commented_narrows_to_recent_comments(monkeypatch):
-    """评论按 id 升序且没有 desc，得靠 since 避开老 issue 第一页看不到新标记的问题。"""
+    """since 既要避开老 issue 第一页看不到新标记，也要盖住 3 天重投窗口。"""
     calls = []
     marker = "<!-- githubaibot:v1 -->"
 
@@ -323,8 +323,16 @@ def test_already_commented_narrows_to_recent_comments(monkeypatch):
     gh = _gh()
     gh.cfg.dry_run = False
     assert gh.already_commented("you/repo", 1, marker)
+    from datetime import datetime, timezone
+
+    since = calls[0]["params"]["since"]
     assert calls[0]["params"]["per_page"] == 100
-    assert "T" in calls[0]["params"]["since"] and calls[0]["params"]["since"].endswith("Z")
+    assert since.endswith("Z") and "T" in since
+    days_ago = (
+        datetime.now(timezone.utc)
+        - datetime.strptime(since, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    ).days
+    assert 3 <= days_ago <= 5
 
 
 def test_consecutive_posts_are_paced(monkeypatch):
