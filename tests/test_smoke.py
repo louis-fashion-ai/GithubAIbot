@@ -386,6 +386,9 @@ from bot import llm  # noqa: E402
 
 def _fake_llm_response(monkeypatch, data):
     class _Resp:
+        status_code = 200
+        headers = {}
+
         def raise_for_status(self):
             pass
 
@@ -415,3 +418,81 @@ def test_chat_refusal_is_not_silently_treated_as_empty(monkeypatch):
     cfg = type("Cfg", (), {"llm_base_url": "http://x", "llm_api_key": "k", "llm_model": "m"})()
     with pytest.raises(ValueError, match="抱歉"):
         llm.chat(cfg, "sys", "user")
+
+
+# ---- llm.chat 的临时错误退避重试 ----
+
+def _llm_cfg():
+    return type("Cfg", (), {"llm_base_url": "http://x", "llm_api_key": "k", "llm_model": "m"})()
+
+
+def test_chat_retries_429_and_prefers_retry_after_ms(monkeypatch):
+    """官方要求优先 retry-after-ms，其次 Retry-After；临时限流后应能继续拿到结果。"""
+    slept = []
+
+    class _Resp:
+        def __init__(self, status, headers=None, body=None):
+            self.status_code, self.headers, self._body = status, headers or {}, body
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self):
+            return self._body
+
+    responses = [
+        _Resp(429, {"retry-after-ms": "250", "retry-after": "99"}),
+        _Resp(200, body={"choices": [{"message": {"content": " 好了 "}}]}),
+    ]
+    monkeypatch.setattr(llm.httpx, "post", lambda *a, **k: responses.pop(0))
+    monkeypatch.setattr(llm.time, "sleep", slept.append)
+
+    assert llm.chat(_llm_cfg(), "sys", "user") == "好了"
+    assert slept == [0.25]
+
+
+def test_chat_stops_when_x_should_retry_false(monkeypatch):
+    """账单/额度类 429 会带 x-should-retry: false，重试也没用，别白撞。"""
+    calls = []
+
+    class _Resp:
+        status_code = 429
+        headers = {"x-should-retry": "false", "retry-after": "1"}
+
+        def raise_for_status(self):
+            raise RuntimeError("HTTP 429")
+
+    monkeypatch.setattr(llm.httpx, "post", lambda *a, **k: (calls.append(1), _Resp())[1])
+    monkeypatch.setattr(llm.time, "sleep", lambda *_: calls.append("sleep"))
+
+    with pytest.raises(RuntimeError, match="429"):
+        llm.chat(_llm_cfg(), "sys", "user")
+    assert calls == [1]
+
+
+def test_chat_retries_503_overload_with_backoff(monkeypatch):
+    """模型临时过载（503）没有延迟头时用有界指数退避 + jitter 重试。"""
+    slept = []
+
+    class _Resp:
+        def __init__(self, status, headers=None, body=None):
+            self.status_code, self.headers, self._body = status, headers or {}, body
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self):
+            return self._body
+
+    responses = [
+        _Resp(503, headers={}),
+        _Resp(200, body={"choices": [{"message": {"content": "恢复"}}]}),
+    ]
+    monkeypatch.setattr(llm.httpx, "post", lambda *a, **k: responses.pop(0))
+    monkeypatch.setattr(llm.time, "sleep", slept.append)
+    monkeypatch.setattr(llm.random, "random", lambda: 0.1)
+
+    assert llm.chat(_llm_cfg(), "sys", "user") == "恢复"
+    assert slept == [1.1]

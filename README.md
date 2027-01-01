@@ -58,6 +58,10 @@ GitHub 事件 → POST /webhook → 验签 → 查 delivery 去重 → 回 202
   老 issue 评论超过 100 条时只取第一页会漏掉新标记，所以查重加了 `since`。
   窗口取 4 天是为了盖住 GitHub 的 3 天重投窗口：进程重启后内存里的 delivery 去重表清空，
   隔天重投旧事件时仍得能查到先前发出的标记，免得刷出第二条评论。
+- **模型调用也做有界重试**：`llm.chat` 用裸 httpx，遇到临时 `429/500/502/503/504`
+  或连接抖动最多重试 2 次。按 OpenAI 官方 Rate limits 指引，`x-should-retry: false`
+  一律停（账单/额度类 429 重试没用）；延迟优先 `retry-after-ms`，其次 `Retry-After`，
+  都没有就指数退避加 jitter，单次等待封顶 15 秒。重试在后台任务里，不会拖慢 webhook 的 202。
 
 ## 跑起来
 
@@ -144,7 +148,7 @@ scripts/
   dev_webhook.py      发一条签名正确的假事件，本地联调用
   redeliver_failed.py 列出/重投最近 3 天的失败投递
 tests/
-  test_smoke.py       二十一个不过网的用例
+  test_smoke.py       二十四个不过网的用例
 ```
 
 四个文件各管一件事，加新事件（比如 PR review 评论）就在 `tasks.py` 加个函数、
@@ -186,3 +190,7 @@ tests/
   且结果按 id 升序、`per_page` 最大 100；对照 `Redelivering webhooks` 的 3 天重投窗口，
   把查重 `since` 从 24 小时放宽到 4 天（3 天窗口 + 1 天缓冲），避免重启后重投隔天事件
   产生重复回帖。另记一条：GitHub webhook payload 上限 25 MB，超限的事件根本不会投递。
+- **2027-01-01 复查**：核对 OpenAI 官方 Rate limits / Error codes：`429` 不一定是可重试的
+  限流（还有 `credit_balance_exhausted`、spend limit 等账单类），以 `x-should-retry: false`
+  为停止信号；延迟头优先 `retry-after-ms`，再 `Retry-After`，不要用 `x-ratelimit-reset-*`
+  排重试。Python SDK 默认重试 2 次，这里用裸 httpx 自己实现，不与 SDK 重试叠加。
