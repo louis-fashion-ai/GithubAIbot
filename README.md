@@ -62,6 +62,9 @@ GitHub 事件 → POST /webhook → 验签 → 查 delivery 去重 → 回 202
   或连接抖动最多重试 2 次。按 OpenAI 官方 Rate limits 指引，`x-should-retry: false`
   一律停（账单/额度类 429 重试没用）；延迟优先 `retry-after-ms`，其次 `Retry-After`，
   都没有就指数退避加 jitter，单次等待封顶 15 秒。重试在后台任务里，不会拖慢 webhook 的 202。
+- **不信任载荷结构**：官方提醒 GitHub 会不断新增事件和 action，`sender` 也可能是 `ghost`
+  或缺失。所以验签后先确认 JSON 合法、事件里该有的对象在，缺了就回 400/skipped 早退，
+  别让后台任务抛 `KeyError` 变成 500 的失败投递；模型返回 JSON 数组也按空结果处理。
 
 ## 跑起来
 
@@ -148,7 +151,7 @@ scripts/
   dev_webhook.py      发一条签名正确的假事件，本地联调用
   redeliver_failed.py 列出/重投最近 3 天的失败投递
 tests/
-  test_smoke.py       二十四个不过网的用例
+  test_smoke.py       二十七个不过网的用例
 ```
 
 四个文件各管一件事，加新事件（比如 PR review 评论）就在 `tasks.py` 加个函数、
@@ -194,3 +197,7 @@ tests/
   限流（还有 `credit_balance_exhausted`、spend limit 等账单类），以 `x-should-retry: false`
   为停止信号；延迟头优先 `retry-after-ms`，再 `Retry-After`，不要用 `x-ratelimit-reset-*`
   排重试。Python SDK 默认重试 2 次，这里用裸 httpx 自己实现，不与 SDK 重试叠加。
+- **2027-01-02 复查**：核对 Webhook events and payloads / Best practices for using webhooks：
+  `sender` 可能是 `ghost` 而非真实用户，GitHub 也会持续加新事件和 action，入口因此做载荷结构早退。
+  另记：官方从 2027-01-05 起新注册的 App 只支持会过期的 user access token，这里用的是
+  installation token（1 小时有效、按缓存复用），不受影响。

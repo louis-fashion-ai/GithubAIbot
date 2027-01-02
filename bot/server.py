@@ -60,9 +60,14 @@ async def webhook(request: Request, bg: BackgroundTasks):
     if not first_time(delivery):
         return {"skipped": "duplicate delivery"}
 
-    payload = json.loads(body)
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return JSONResponse({"skipped": "invalid json"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"skipped": "invalid payload"}, status_code=400)
     # 自己发的评论不再触发自己，否则无限套娃
-    if payload.get("sender", {}).get("type") == "Bot":
+    if (payload.get("sender") or {}).get("type") == "Bot":
         return {"skipped": "bot event"}
 
     # 建/改 webhook 时 GitHub 会立刻 ping 一下探活，installation 这类事件也不带 repository。
@@ -76,19 +81,24 @@ async def webhook(request: Request, bg: BackgroundTasks):
 
     opened = payload.get("action") == "opened"
     item = payload.get("issue") or payload.get("pull_request") or {}
+    # 官方提醒 GitHub 会不断加新事件和 action。事件名对上了但载荷缺关键对象时，
+    # 别派给后台任务再抛 KeyError，直接跳过，免得留下一条 500 的失败投递。
+    if not isinstance(item, dict) or not item:
+        return {"skipped": f"{event}: no item"}
+    comment = payload.get("comment") or {}
+    if not isinstance(comment, dict):
+        comment = {}
 
     if event == "issues" and opened:
-        bg.add_task(tasks.triage_issue, gh, cfg, repo, payload["issue"])
+        bg.add_task(tasks.triage_issue, gh, cfg, repo, item)
     elif event == "pull_request" and opened:
-        bg.add_task(tasks.review_pr, gh, cfg, repo, payload["pull_request"])
+        bg.add_task(tasks.review_pr, gh, cfg, repo, item)
     elif (
         event == "issue_comment"
         and payload.get("action") == "created"
-        and cfg.bot_mention in ((payload.get("comment") or {}).get("body") or "").lower()
+        and cfg.bot_mention in (comment.get("body") or "").lower()
     ):
-        bg.add_task(
-            tasks.reply_mention, gh, cfg, repo, payload["issue"], payload["comment"]
-        )
+        bg.add_task(tasks.reply_mention, gh, cfg, repo, item, comment)
     else:
         return {"skipped": f"{event}/{payload.get('action')}"}
 

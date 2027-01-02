@@ -96,6 +96,27 @@ def test_ping_does_not_500():
     assert r.status_code == 200 and r.json()["pong"] == "Design for failure."
 
 
+def test_malformed_json_is_400_not_500():
+    """签名合法但正文不是 JSON 时返回 400，别在 Recent deliveries 里留红记录。"""
+    r = post(b"not json", delivery="bad-json")
+    assert r.status_code == 400 and r.json() == {"skipped": "invalid json"}
+
+
+def test_event_missing_expected_object_is_skipped(monkeypatch):
+    """载荷缺 issue 等对象时早退，不派后台任务也不 500。"""
+    calls = []
+    monkeypatch.setattr(tasks, "triage_issue", lambda *a: calls.append(a))
+    payload = {"action": "opened", "repository": {"full_name": "you/repo"}, "sender": None}
+    r = post(json.dumps(payload).encode(), delivery="no-item")
+    assert r.status_code == 200 and r.json() == {"skipped": "issues: no item"}
+    assert not calls
+
+
+def test_parse_json_array_falls_back_to_empty():
+    """模型偶尔返回 JSON 数组，按空结果处理，别触发 AttributeError。"""
+    assert tasks._parse_json('["bug"]') == {}
+
+
 def test_label_failure_still_posts_comment(monkeypatch):
     """标签没建好不该连回帖一起吞掉——这条以前是整段 try 一起挂。"""
     posted = []

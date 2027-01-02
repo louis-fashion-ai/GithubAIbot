@@ -39,10 +39,11 @@ def _parse_json(text: str) -> dict:
         if text.startswith("json"):
             text = text[4:]
     try:
-        return json.loads(text.strip())
+        data = json.loads(text.strip())
     except ValueError:
         log.warning("模型没返回合法 JSON：%s", text[:200])
         return {}
+    return data if isinstance(data, dict) else {}
 
 
 def triage_issue(gh, cfg, repo: str, issue: dict) -> None:
